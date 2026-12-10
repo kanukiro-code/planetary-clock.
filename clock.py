@@ -1,0 +1,140 @@
+import discord
+from discord import app_commands
+from discord.ext import tasks
+from datetime import datetime, timezone, timedelta
+from threading import Thread
+from http.server import HTTPServer, BaseHTTPRequestHandler
+import json
+import os
+
+# Web server for 24/7 free hosting
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Planetary Clock Multi-Server Bot is Running!")
+
+def run_web():
+    port = int(os.environ.get("PORT", 8000))
+    HTTPServer(("0.0.0.0", port), Handler).serve_forever()
+
+Thread(target=run_web, daemon=True).start()
+
+CONFIG_FILE = "servers.json"
+
+def load_data():
+    if os.path.exists(CONFIG_FILE):
+        with open(CONFIG_FILE, "r") as f:
+            return json.load(f)
+    return {}
+
+def save_data(data):
+    with open(CONFIG_FILE, "w") as f:
+        json.dump(data, f, indent=2)
+
+class PlanetaryBot(discord.Client):
+    def __init__(self):
+        super().__init__(intents=discord.Intents.default())
+        self.tree = app_commands.CommandTree(self)
+
+    async def setup_hook(self):
+        await self.tree.sync()
+
+client = PlanetaryBot()
+IST = timezone(timedelta(hours=5, minutes=30))
+
+def calculate_time(cfg):
+    epoch = datetime.fromisoformat(cfg["epoch"])
+    now = datetime.now(IST)
+    elapsed_hours = max(0, (now - epoch).total_seconds() / 3600)
+
+    hours_per_day = cfg["hours_per_day"]
+    days_per_year = cfg["days_per_year"]
+
+    total_days = int(elapsed_hours // hours_per_day)
+    year = (total_days // days_per_year) + 1
+    day = (total_days % days_per_year) + 1
+    hour = int(elapsed_hours % hours_per_day)
+
+    ratio = hour / hours_per_day
+    if ratio < 0.23:
+        phase = "🌙 Deep Night"
+    elif ratio < 0.50:
+        phase = "🌅 Dawn"
+    elif ratio < 0.77:
+        phase = "☀️ High Day"
+    else:
+        phase = "🌆 Dusk"
+
+    return f"🪐・Y{year} D{day} | {hour:02d}:00 {phase}"
+
+@client.tree.command(name="setup_clock", description="Set up a live custom world clock on a voice channel")
+@app_commands.describe(
+    channel="Locked Voice Channel where time will display",
+    hours_per_day="Hours in 1 day (Default: 26 for Planetary)",
+    days_per_year="Days in 1 year (Default: 420 for Planetary)",
+    start_date="World start date in YYYY-MM-DD format (Default: 2026-09-30)"
+)
+@app_commands.checks.has_permissions(manage_channels=True)
+async def setup_clock(
+    interaction: discord.Interaction,
+    channel: discord.VoiceChannel,
+    hours_per_day: int = 26,
+    days_per_year: int = 420,
+    start_date: str = "2026-09-30"
+):
+    try:
+        epoch_dt = datetime.strptime(start_date, "%Y-%m-%d").replace(tzinfo=IST)
+    except ValueError:
+        await interaction.response.send_message("❌ Invalid date! Use `YYYY-MM-DD` (e.g. `2026-09-30`).", ephemeral=True)
+        return
+
+    data = load_data()
+    cfg = {
+        "channel_id": channel.id,
+        "hours_per_day": max(1, hours_per_day),
+        "days_per_year": max(1, days_per_year),
+        "epoch": epoch_dt.isoformat()
+    }
+    data[str(interaction.guild_id)] = cfg
+    save_data(data)
+
+    new_name = calculate_time(cfg)
+    await channel.edit(name=new_name)
+    await interaction.response.send_message(
+        f"✅ **Live World Clock Activated!**\n• **Channel:** {channel.mention}\n• **Cycle:** `{hours_per_day}h / day` | `{days_per_year} days / year`\n• **Current Display:** `{new_name}`",
+        ephemeral=True
+    )
+
+@client.tree.command(name="stop_clock", description="Stop the live world clock in this server")
+@app_commands.checks.has_permissions(manage_channels=True)
+async def stop_clock(interaction: discord.Interaction):
+    data = load_data()
+    if str(interaction.guild_id) in data:
+        del data[str(interaction.guild_id)]
+        save_data(data)
+        await interaction.response.send_message("🛑 World clock stopped for this server.", ephemeral=True)
+    else:
+        await interaction.response.send_message("ℹ️ No active clock found in this server.", ephemeral=True)
+
+@tasks.loop(minutes=15)
+async def update_all_clocks():
+    data = load_data()
+    for guild_id, cfg in list(data.items()):
+        channel = client.get_channel(cfg["channel_id"])
+        if channel:
+            try:
+                new_name = calculate_time(cfg)
+                if channel.name != new_name:
+                    await channel.edit(name=new_name)
+            except Exception as e:
+                print(f"Error updating {guild_id}: {e}")
+
+@client.event
+async def on_ready():
+    print(f"Logged in as {client.user} | Serving {len(client.guilds)} servers")
+    if not update_all_clocks.is_running():
+        update_all_clocks.start()
+
+TOKEN = os.environ.get("TOKEN")
+client.run(TOKEN)
