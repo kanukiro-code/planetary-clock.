@@ -7,7 +7,6 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 import json
 import os
 
-# Web server for 24/7 free hosting
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -83,10 +82,11 @@ async def setup_clock(
     days_per_year: int = 420,
     start_date: str = "2026-09-30"
 ):
+    await interaction.response.defer(ephemeral=True)
     try:
         epoch_dt = datetime.strptime(start_date, "%Y-%m-%d").replace(tzinfo=IST)
     except ValueError:
-        await interaction.response.send_message("❌ Invalid date! Use `YYYY-MM-DD` (e.g. `2026-09-30`).", ephemeral=True)
+        await interaction.followup.send("❌ Invalid date! Use `YYYY-MM-DD` (e.g. `2026-09-30`).")
         return
 
     data = load_data()
@@ -100,22 +100,27 @@ async def setup_clock(
     save_data(data)
 
     new_name = calculate_time(cfg)
-    await channel.edit(name=new_name)
-    await interaction.response.send_message(
-        f"✅ **Live World Clock Activated!**\n• **Channel:** {channel.mention}\n• **Cycle:** `{hours_per_day}h / day` | `{days_per_year} days / year`\n• **Current Display:** `{new_name}`",
-        ephemeral=True
-    )
+    try:
+        await channel.edit(name=new_name)
+        await interaction.followup.send(
+            f"✅ **Live World Clock Activated!**\n• **Channel:** {channel.mention}\n• **Cycle:** `{hours_per_day}h / day` | `{days_per_year} days / year`\n• **Current Display:** `{new_name}`"
+        )
+    except discord.Forbidden:
+        await interaction.followup.send(
+            f"⚠️ Clock saved, lekin mujhe {channel.mention} ka naam badalne ki **Manage Channels** permission nahi hai! Server Settings > Roles mein **Planetary Clock** role ko sabse upar rakhein."
+        )
 
 @client.tree.command(name="stop_clock", description="Stop the live world clock in this server")
 @app_commands.checks.has_permissions(manage_channels=True)
 async def stop_clock(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
     data = load_data()
     if str(interaction.guild_id) in data:
         del data[str(interaction.guild_id)]
         save_data(data)
-        await interaction.response.send_message("🛑 World clock stopped for this server.", ephemeral=True)
+        await interaction.followup.send("🛑 World clock stopped for this server.")
     else:
-        await interaction.response.send_message("ℹ️ No active clock found in this server.", ephemeral=True)
+        await interaction.followup.send("ℹ️ No active clock found in this server.")
 
 @tasks.loop(minutes=15)
 async def update_all_clocks():
