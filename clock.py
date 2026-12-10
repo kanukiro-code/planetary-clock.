@@ -98,7 +98,7 @@ def get_world_info(cfg):
     else:
         phase = "🌆 Dusk"
 
-    channel_label = f"🪐・Y{year} {month_name} {date_of_month} | {hour:02d}:00 {phase}"
+    channel_label = f"🪐・Y{year} {month_name} {date_of_month} | {hour:02d}:{minute:02d} {phase}"
     return {
         "year": year,
         "day_of_year": day_of_year,
