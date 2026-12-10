@@ -20,6 +20,7 @@ def run_web():
 Thread(target=run_web, daemon=True).start()
 
 CONFIG_FILE = "servers.json"
+DEFAULT_CHANNEL_ID = 1580484609160781874
 
 MONTHS = [
     ("Aurelia", "🌸 Verdant Bloom"),
@@ -46,11 +47,25 @@ WEEKDAYS = [
     "Starday",
 ]
 
+IST = timezone(timedelta(hours=5, minutes=30))
+
+DEFAULT_CFG = {
+    "channel_id": DEFAULT_CHANNEL_ID,
+    "hours_per_day": 26,
+    "days_per_year": 420,
+    "epoch": datetime(2026, 9, 30, tzinfo=IST).isoformat(),
+}
+
 def load_data():
     if os.path.exists(CONFIG_FILE):
         with open(CONFIG_FILE, "r") as f:
-            return json.load(f)
-    return {}
+            data = json.load(f)
+    else:
+        data = {}
+
+    if "default_planetary" not in data:
+        data["default_planetary"] = DEFAULT_CFG.copy()
+    return data
 
 def save_data(data):
     with open(CONFIG_FILE, "w") as f:
@@ -65,7 +80,6 @@ class PlanetaryBot(discord.Client):
         await self.tree.sync()
 
 client = PlanetaryBot()
-IST = timezone(timedelta(hours=5, minutes=30))
 
 def get_world_info(cfg):
     epoch = datetime.fromisoformat(cfg["epoch"])
@@ -79,7 +93,6 @@ def get_world_info(cfg):
     year = (total_days // days_per_year) + 1
     day_of_year = (total_days % days_per_year) + 1  # 1 to 420
 
-    # 12 months x 35 days = 420 days
     month_idx = min(11, (day_of_year - 1) // 35)
     date_of_month = ((day_of_year - 1) % 35) + 1
     month_name, season_name = MONTHS[month_idx]
@@ -144,6 +157,8 @@ async def setup_clock(
         "epoch": epoch_dt.isoformat()
     }
     data[str(interaction.guild_id)] = cfg
+    if channel.id == DEFAULT_CHANNEL_ID and "default_planetary" in data:
+        del data["default_planetary"]
     save_data(data)
 
     info = get_world_info(cfg)
@@ -164,13 +179,7 @@ async def setup_clock(
 @client.tree.command(name="world_date", description="Check the full current Planetary date, month, season, and time")
 async def world_date(interaction: discord.Interaction):
     data = load_data()
-    cfg = data.get(str(interaction.guild_id))
-    if not cfg:
-        cfg = {
-            "hours_per_day": 26,
-            "days_per_year": 420,
-            "epoch": datetime(2026, 9, 30, tzinfo=IST).isoformat()
-        }
+    cfg = data.get(str(interaction.guild_id), DEFAULT_CFG)
 
     info = get_world_info(cfg)
     embed = discord.Embed(
@@ -214,8 +223,13 @@ async def stop_clock(interaction: discord.Interaction):
 @tasks.loop(minutes=15)
 async def update_all_clocks():
     data = load_data()
+    seen_channels = set()
     for guild_id, cfg in list(data.items()):
-        channel = client.get_channel(cfg["channel_id"])
+        ch_id = cfg["channel_id"]
+        if ch_id in seen_channels:
+            continue
+        seen_channels.add(ch_id)
+        channel = client.get_channel(ch_id) or await client.fetch_channel(ch_id)
         if channel:
             try:
                 info = get_world_info(cfg)
@@ -223,6 +237,10 @@ async def update_all_clocks():
                     await channel.edit(name=info["channel_label"])
             except Exception as e:
                 print(f"Error updating {guild_id}: {e}")
+
+@update_all_clocks.before_loop
+async def before_update_clocks():
+    await client.wait_until_ready()
 
 @client.event
 async def on_ready():
