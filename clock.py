@@ -18,7 +18,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-type", "text/plain")
         self.end_headers()
-        self.wfile.write(b"Planetary Clock & Release Tracker Bot is Running!")
+        self.wfile.write(b"Planetary Clock & Global Release Tracker Bot is Running!")
 
     def do_HEAD(self):
         self.send_response(200)
@@ -42,67 +42,71 @@ TORAM_RSS_URL = "https://en.toram.jp/information/rss/"
 
 RSS_SOURCES = {
     "toram_news": {
-        "name": "🎟️ Toram General News & Events",
+        "name": "Toram Online • News & Events",
+        "icon": "https://en.toram.jp/favicon.ico",
         "type": "rss",
         "url": TORAM_RSS_URL,
         "color": 0x3498DB,
         "keywords": None,
     },
     "toram_equip": {
-        "name": "⚔️ Toram Weapons & Armors",
+        "name": "Toram Online • Weapons & Armors",
+        "icon": "https://en.toram.jp/favicon.ico",
         "type": "rss",
         "url": TORAM_RSS_URL,
         "color": 0xE67E22,
         "keywords": ["recipe", "weapon", "armor", "equipment", "blacksmith", "gear", "shield", "additional"],
     },
     "toram_crysta": {
-        "name": "💎 Toram Crystas & Bosses",
+        "name": "Toram Online • Crystas & Bosses",
+        "icon": "https://en.toram.jp/favicon.ico",
         "type": "rss",
         "url": TORAM_RSS_URL,
         "color": 0x1ABC9C,
         "keywords": ["crysta", "boss", "high difficulty", "raid", "xtal", "battle"],
     },
     "toram_avatar": {
-        "name": "👘 Toram Avatars & Orb Shop",
+        "name": "Toram Online • Avatars & Orb Shop",
+        "icon": "https://en.toram.jp/favicon.ico",
         "type": "rss",
         "url": TORAM_RSS_URL,
         "color": 0xFF69B4,
         "keywords": ["avatar", "costume", "orb shop", "chest", "fashion", "wing", "accessory"],
     },
     "movies": {
-        "name": "🎬 New Movie Releases",
-        "type": "rss",
-        "url": "https://www.reddit.com/r/movieleaks/new/.rss",
+        "name": "Global Movies • New Releases",
+        "icon": "https://www.imdb.com/favicon.ico",
+        "type": "global_movies",
         "color": 0xE74C3C,
-        "keywords": ["1080p", "2160p", "web-dl", "bluray", "2025", "2026", "release", "hd"],
+        "keywords": None,
     },
     "series": {
-        "name": "📺 New Web Series & TV Episodes",
+        "name": "TVmaze.com • Series & TV",
+        "icon": "https://static.tvmaze.com/images/favico/favicon-32x32.png",
         "type": "tvmaze",
-        "url": "https://api.tvmaze.com/schedule/web",
         "color": 0xD35400,
         "keywords": None,
     },
     "anime": {
-        "name": "✨ New Anime Episodes & Releases",
-        "type": "rss",
-        "url": "https://subsplease.org/rss/?t&r=1080",
-        "color": 0x9B59B6,
+        "name": "AniList.co • Anime Releases",
+        "icon": "https://anilist.co/img/icons/favicon-32x32.png",
+        "type": "anilist",
+        "color": 0xFF85A2,
         "keywords": None,
     },
     "books": {
-        "name": "📚 New Book Releases",
-        "type": "rss",
-        "url": "https://www.reddit.com/r/NewReleases/new/.rss",
+        "name": "OpenLibrary.org • Book Releases",
+        "icon": "https://openlibrary.org/static/images/openlibrary-logo-tighter.svg",
+        "type": "global_books",
         "color": 0x2ECC71,
-        "keywords": ["book", "novel", "audiobook", "release", "edition", "vol"],
+        "keywords": None,
     },
     "music": {
-        "name": "🎵 New Songs & Album Drops",
-        "type": "rss",
-        "url": "https://www.reddit.com/r/hiphopheads/search.rss?q=flair%3A%22FRESH%22&restrict_sr=on&sort=new",
+        "name": "Deezer.com • Global Music Drops",
+        "icon": "https://e-cdns-files.dzcdn.net/cache/images/common/favicon/favicon-32x32.42917d14e8cb0cc4045c827251b57c0e.png",
+        "type": "global_music",
         "color": 0xF1C40F,
-        "keywords": ["fresh", "album", "ep", "single", "feat", "prod"],
+        "keywords": None,
     },
 }
 
@@ -162,6 +166,7 @@ def load_feeds():
     else:
         data = {}
     data.setdefault("channels", {})
+    data.setdefault("roles", {})
     data.setdefault("posted", {})
     data.setdefault("interval_minutes", 30)
     return data
@@ -173,7 +178,58 @@ def save_feeds(data):
 def clean_html(raw_html):
     text = re.sub(r"<[^>]+>", "", raw_html or "")
     text = re.sub(r"\s+", " ", text).strip()
-    return text[:300] + ("..." if len(text) > 300 else "")
+    return text[:160] + ("..." if len(text) > 160 else "")
+
+def fetch_anilist_episodes():
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    start_ts = now_ts - 86400
+    query = """
+    query ($start: Int, $end: Int) {
+      Page(page: 1, perPage: 12) {
+        airingSchedules(airingAt_greater: $start, airingAt_lesser: $end, sort: TIME_DESC) {
+          id
+          episode
+          media {
+            title { english romaji }
+            siteUrl
+            isAdult
+            coverImage { extraLarge large }
+            externalLinks { site }
+          }
+        }
+      }
+    }
+    """
+    payload = json.dumps({
+        "query": query,
+        "variables": {"start": start_ts, "end": now_ts}
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "https://graphql.anilist.co",
+        data=payload,
+        headers={"Content-Type": "application/json", "User-Agent": "PlanetaryBot/1.0"}
+    )
+    raw = urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore")
+    schedules = json.loads(raw).get("data", {}).get("Page", {}).get("airingSchedules", [])
+    entries = []
+    for item in schedules:
+        media = item.get("media", {})
+        if media.get("isAdult"):
+            continue
+        title_obj = media.get("title", {})
+        anime_name = title_obj.get("english") or title_obj.get("romaji") or "New Anime"
+        ep_num = item.get("episode", 1)
+        platforms = [l.get("site") for l in media.get("externalLinks", []) if l.get("site") in ["Crunchyroll", "Netflix", "Hulu", "Disney Plus", "Amazon Prime Video", "Bilibili TV"]]
+        plat_note = f" on {platforms[0]}" if platforms else ""
+        cover = (media.get("coverImage") or {}).get("extraLarge") or (media.get("coverImage") or {}).get("large")
+        entries.append({
+            "id": f"anilist-{item.get('id')}",
+            "title": anime_name,
+            "link": media.get("siteUrl", ""),
+            "summary": f"Ep {ep_num} is out now{plat_note}!",
+            "image": cover,
+        })
+    return entries
 
 def fetch_tvmaze_episodes():
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -193,15 +249,82 @@ def fetch_tvmaze_episodes():
         ep_name = ep.get("name", f"Episode {number}")
         web_channel = (show.get("webChannel") or show.get("network") or {}).get("name", "Streaming")
         img = (ep.get("image") or show.get("image") or {}).get("original")
-        summary = clean_html(ep.get("summary") or show.get("summary") or f"New Episode out now on {web_channel}!")
         entries.append({
             "id": f"tvmaze-{ep.get('id')}",
-            "title": f"{show_name} — S{season:02d}E{number:02d}: {ep_name} [{web_channel}]",
+            "title": show_name,
             "link": ep.get("url") or show.get("url") or "",
-            "summary": f"**Platform:** {web_channel}\n{summary}",
+            "summary": f"S{season:02d}E{number:02d} (\"{ep_name}\") is out on {web_channel}!",
             "image": img,
         })
     return entries[:12]
+
+def fetch_global_movies():
+    url = "https://yts.mx/api/v2/list_movies.json?limit=12&sort_by=date_added"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    raw = urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore")
+    movies = json.loads(raw).get("data", {}).get("movies", [])
+    entries = []
+    for m in movies:
+        title = m.get("title_english") or m.get("title") or "New Movie"
+        year = m.get("year", "")
+        genres = " • ".join((m.get("genres") or ["Movie"])[:2])
+        rating = m.get("rating")
+        imdb_code = m.get("imdb_code")
+        link = f"https://www.imdb.com/title/{imdb_code}/" if imdb_code else m.get("url", "")
+        poster = m.get("large_cover_image") or m.get("medium_cover_image")
+        rate_str = f" • ⭐ {rating}/10" if rating else ""
+        entries.append({
+            "id": f"movie-{m.get('id')}",
+            "title": f"{title} ({year})" if year else title,
+            "link": link,
+            "summary": f"{genres} movie is out now!{rate_str}",
+            "image": poster,
+        })
+    return entries
+
+def fetch_global_books():
+    year = datetime.now(timezone.utc).year
+    url = f"https://openlibrary.org/search.json?q=first_publish_year:{year}&sort=new&limit=12"
+    req = urllib.request.Request(url, headers={"User-Agent": "PlanetaryBot/1.0"})
+    raw = urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore")
+    docs = json.loads(raw).get("docs", [])
+    entries = []
+    for b in docs:
+        title = b.get("title", "New Book")
+        authors = ", ".join((b.get("author_name") or ["Unknown Author"])[:2])
+        key = b.get("key", "")
+        cover_id = b.get("cover_i")
+        if not cover_id:
+            continue
+        poster = f"https://covers.openlibrary.org/b/id/{cover_id}-L.jpg"
+        entries.append({
+            "id": f"book-{key}",
+            "title": f"{title} — {authors}",
+            "link": f"https://openlibrary.org{key}" if key else "https://openlibrary.org",
+            "summary": "New book release is out now!",
+            "image": poster,
+        })
+    return entries[:10]
+
+def fetch_global_music():
+    url = "https://api.deezer.com/chart/0/albums?limit=12"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    raw = urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore")
+    albums = json.loads(raw).get("data", [])
+    entries = []
+    for a in albums:
+        title = a.get("title", "New Release")
+        artist = (a.get("artist") or {}).get("name", "Artist")
+        rec_type = (a.get("record_type") or "album").capitalize()
+        cover = a.get("cover_xl") or a.get("cover_big") or a.get("cover_medium")
+        entries.append({
+            "id": f"deezer-{a.get('id')}",
+            "title": f"{title} — {artist}",
+            "link": a.get("link", "https://www.deezer.com"),
+            "summary": f"New {rec_type} is out now!",
+            "image": cover,
+        })
+    return entries
 
 def extract_image_from_entry(entry):
     if entry.get("image"):
@@ -212,7 +335,7 @@ def extract_image_from_entry(entry):
         return entry.media_thumbnail[0].get("url")
 
     summary_html = entry.get("summary", "")
-    if summary_html:
+    if summary_html and "<" in summary_html:
         soup = BeautifulSoup(summary_html, "html.parser")
         img = soup.find("img")
         if img and img.get("src"):
@@ -222,7 +345,7 @@ def extract_image_from_entry(entry):
             return src
 
     link = entry.get("link", "")
-    if link and "reddit.com" not in link:
+    if link:
         try:
             req = urllib.request.Request(link, headers={"User-Agent": "Mozilla/5.0"})
             html = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore")
@@ -401,11 +524,11 @@ FEED_CHOICES = [
     app_commands.Choice(name="⚔️ Toram Weapons & Armors", value="toram_equip"),
     app_commands.Choice(name="💎 Toram Crystas & Bosses", value="toram_crysta"),
     app_commands.Choice(name="👘 Toram Avatars & Orb Shop", value="toram_avatar"),
-    app_commands.Choice(name="🎬 New Movie Releases", value="movies"),
-    app_commands.Choice(name="📺 New Web Series & TV Episodes", value="series"),
-    app_commands.Choice(name="✨ New Anime Episodes & Releases", value="anime"),
-    app_commands.Choice(name="📚 New Book Releases", value="books"),
-    app_commands.Choice(name="🎵 New Songs & Album Drops", value="music"),
+    app_commands.Choice(name="🎬 Global Movies • New Releases", value="movies"),
+    app_commands.Choice(name="📺 Web Series & TV • New Episodes", value="series"),
+    app_commands.Choice(name="✨ Anime • New Episodes", value="anime"),
+    app_commands.Choice(name="📚 Global Books • New Releases", value="books"),
+    app_commands.Choice(name="🎵 Global Music • New Drops", value="music"),
 ]
 
 def build_news_embed(src, entry, img_url, info):
@@ -415,35 +538,48 @@ def build_news_embed(src, entry, img_url, info):
     embed = discord.Embed(
         title=entry.get("title", "New Release")[:256],
         url=entry.get("link", ""),
-        description=desc[:400],
+        description=desc[:200],
         color=src["color"],
     )
-    embed.set_author(name=src["name"])
+    if src.get("icon"):
+        embed.set_author(name=src["name"], icon_url=src["icon"])
+    else:
+        embed.set_author(name=src["name"])
     if img_url:
         embed.set_image(url=img_url)
     embed.set_footer(
-        text=f"Planetary Release Tracker • Y{info['year']} {info['month_name']} {info['date']} | {info['hour']:02d}:{info['minute']:02d} {info['phase']}"
+        text=f"Y{info['year']} {info['month_name']} {info['date']} • {info['hour']:02d}:{info['minute']:02d} {info['phase']}"
     )
     return embed
 
 async def get_entries_for_source(src):
-    if src.get("type") == "tvmaze":
+    stype = src.get("type")
+    if stype == "tvmaze":
         return await asyncio.to_thread(fetch_tvmaze_episodes)
-    feed = feedparser.Builder if False else None
+    if stype == "anilist":
+        return await asyncio.to_thread(fetch_anilist_episodes)
+    if stype == "global_movies":
+        return await asyncio.to_thread(fetch_global_movies)
+    if stype == "global_books":
+        return await asyncio.to_thread(fetch_global_books)
+    if stype == "global_music":
+        return await asyncio.to_thread(fetch_global_music)
     req_feed = await asyncio.to_thread(feedparser.parse, src["url"], request_headers={"User-Agent": "PlanetaryBot/1.0"})
     return req_feed.entries
 
-@client.tree.command(name="set_feed", description="Set up automatic new releases & episodes in a channel")
+@client.tree.command(name="set_feed", description="Set up automatic clean releases & episodes with posters in a channel")
 @app_commands.describe(
     category="Choose which release feed to post automatically",
-    channel="Channel where release cards will be posted"
+    channel="Channel where release cards will be posted",
+    ping_role="Optional role to ping above each release card"
 )
 @app_commands.choices(category=FEED_CHOICES)
 @app_commands.checks.has_permissions(manage_channels=True)
 async def set_feed(
     interaction: discord.Interaction,
     category: app_commands.Choice[str],
-    channel: discord.TextChannel
+    channel: discord.TextChannel,
+    ping_role: discord.Role = None
 ):
     await interaction.response.defer(ephemeral=True)
     feeds = load_feeds()
@@ -451,6 +587,12 @@ async def set_feed(
     feeds["channels"].setdefault(cat_key, [])
     if channel.id not in feeds["channels"][cat_key]:
         feeds["channels"][cat_key].append(channel.id)
+
+    role_key = f"{cat_key}:{channel.id}"
+    if ping_role:
+        feeds["roles"][role_key] = ping_role.id
+    elif role_key in feeds["roles"]:
+        del feeds["roles"][role_key]
     save_feeds(feeds)
 
     src = RSS_SOURCES[cat_key]
@@ -473,16 +615,18 @@ async def set_feed(
         img_url = await asyncio.to_thread(extract_image_from_entry, sample_entry)
         info = get_world_info(DEFAULT_CFG)
         embed = build_news_embed(src, sample_entry, img_url, info)
+        mention_text = ping_role.mention if ping_role else None
         try:
-            await channel.send(embed=embed)
+            await channel.send(content=mention_text, embed=embed)
         except discord.Forbidden:
             await interaction.followup.send(f"⚠️ Feed saved, but I lack permission to send messages in {channel.mention}!")
             return
 
     interval_mins = feeds.get("interval_minutes", 30)
+    role_info = f" (Pinging {ping_role.mention})" if ping_role else ""
     await interaction.followup.send(
-        f"✅ **{src['name']}** release tracker is now active in {channel.mention}!\n"
-        f"Only new releases & episodes will post automatically every **{interval_mins} minutes**."
+        f"✅ **{src['name']}** release tracker is now active in {channel.mention}{role_info}!\n"
+        f"Clean cards with clickable titles & posters will post automatically every **{interval_mins} minutes**."
     )
 
 @client.tree.command(name="feed_interval", description="Change how often the bot checks for new releases (in minutes)")
@@ -519,6 +663,7 @@ async def remove_feed(
     cat_key = category.value
     if channel.id in feeds["channels"].get(cat_key, []):
         feeds["channels"][cat_key].remove(channel.id)
+        feeds["roles"].pop(f"{cat_key}:{channel.id}", None)
         save_feeds(feeds)
         await interaction.followup.send(f"🛑 Stopped **{RSS_SOURCES[cat_key]['name']}** feed in {channel.mention}.")
     else:
@@ -574,8 +719,10 @@ async def check_news_feeds():
                         except Exception:
                             continue
                     if ch:
+                        role_id = feeds.get("roles", {}).get(f"{cat_key}:{ch_id}")
+                        mention_text = f"<@&{role_id}>" if role_id else None
                         try:
-                            await ch.send(embed=embed)
+                            await ch.send(content=mention_text, embed=embed)
                         except Exception as e:
                             print(f"Feed send error ({cat_key} -> {ch_id}): {e}")
                 posted_list.append(entry_id)
