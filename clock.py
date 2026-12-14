@@ -4,14 +4,29 @@ from discord.ext import tasks
 from datetime import datetime, timezone, timedelta
 from threading import Thread
 from http.server import HTTPServer, BaseHTTPRequestHandler
+from bs4 import BeautifulSoup
+from urllib.parse import urljoin
+import urllib.request
+import feedparser
+import asyncio
 import json
 import os
+import re
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
+        self.send_header("Content-type", "text/plain")
         self.end_headers()
-        self.wfile.write(b"Planetary Clock Multi-Server Bot is Running!")
+        self.wfile.write(b"Planetary Clock & Multi-Feed News Bot is Running!")
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("Content-type", "text/plain")
+        self.end_headers()
+
+    def log_message(self, format, *args):
+        return
 
 def run_web():
     port = int(os.environ.get("PORT", 8000))
@@ -20,7 +35,67 @@ def run_web():
 Thread(target=run_web, daemon=True).start()
 
 CONFIG_FILE = "servers.json"
+FEEDS_FILE = "feeds.json"
 DEFAULT_CHANNEL_ID = 1580484609160781874
+
+TORAM_RSS_URL = "https://en.toram.jp/information/rss/"
+
+RSS_SOURCES = {
+    "toram_news": {
+        "name": "🎟️ Toram General News & Events",
+        "url": TORAM_RSS_URL,
+        "color": 0x3498DB,
+        "keywords": None,
+    },
+    "toram_equip": {
+        "name": "⚔️ Toram Weapons & Armors",
+        "url": TORAM_RSS_URL,
+        "color": 0xE67E22,
+        "keywords": ["recipe", "weapon", "armor", "equipment", "blacksmith", "gear", "shield", "additional"],
+    },
+    "toram_crysta": {
+        "name": "💎 Toram Crystas & Bosses",
+        "url": TORAM_RSS_URL,
+        "color": 0x1ABC9C,
+        "keywords": ["crysta", "boss", "high difficulty", "raid", "xtal", "battle"],
+    },
+    "toram_avatar": {
+        "name": "👘 Toram Avatars & Orb Shop",
+        "url": TORAM_RSS_URL,
+        "color": 0xFF69B4,
+        "keywords": ["avatar", "costume", "orb shop", "chest", "fashion", "wing", "accessory"],
+    },
+    "movies": {
+        "name": "🎬 Movies News",
+        "url": "https://editorial.rottentomatoes.com/feed/",
+        "color": 0xE74C3C,
+        "keywords": None,
+    },
+    "series": {
+        "name": "📺 Web Series & TV",
+        "url": "https://tvline.com/feed/",
+        "color": 0xD35400,
+        "keywords": None,
+    },
+    "anime": {
+        "name": "✨ Anime & Manga",
+        "url": "https://www.animenewsnetwork.com/all/rss.xml?ann-edition=us",
+        "color": 0x9B59B6,
+        "keywords": None,
+    },
+    "books": {
+        "name": "📚 Books & Novels",
+        "url": "https://www.theguardian.com/books/rss",
+        "color": 0x2ECC71,
+        "keywords": None,
+    },
+    "music": {
+        "name": "🎵 Songs & Music",
+        "url": "https://www.billboard.com/feed/",
+        "color": 0xF1C40F,
+        "keywords": None,
+    },
+}
 
 MONTHS = [
     ("Aurelia", "🌸 Verdant Bloom"),
@@ -71,6 +146,68 @@ def save_data(data):
     with open(CONFIG_FILE, "w") as f:
         json.dump(data, f, indent=2)
 
+def load_feeds():
+    if os.path.exists(FEEDS_FILE):
+        with open(FEEDS_FILE, "r") as f:
+            data = json.load(f)
+    else:
+        data = {}
+    data.setdefault("channels", {})
+    data.setdefault("posted", {})
+    data.setdefault("interval_minutes", 30)
+    return data
+
+def save_feeds(data):
+    with open(FEEDS_FILE, "w") as f:
+        json.dump(data, f, indent=2)
+
+def clean_html(raw_html):
+    text = re.sub(r"<[^>]+>", "", raw_html or "")
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:350] + ("..." if len(text) > 350 else "")
+
+def extract_image_from_entry(entry):
+    if "media_content" in entry and entry.media_content:
+        return entry.media_content[0].get("url")
+    if "media_thumbnail" in entry and entry.media_thumbnail:
+        return entry.media_thumbnail[0].get("url")
+
+    summary_html = entry.get("summary", "")
+    if summary_html:
+        soup = BeautifulSoup(summary_html, "html.parser")
+        img = soup.find("img")
+        if img and img.get("src"):
+            src = img["src"]
+            if src.startswith("//"):
+                return "https:" + src
+            return src
+
+    link = entry.get("link", "")
+    if link:
+        try:
+            req = urllib.request.Request(link, headers={"User-Agent": "Mozilla/5.0"})
+            html = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore")
+            soup = BeautifulSoup(html, "html.parser")
+            og = soup.find("meta", property="og:image")
+            if og and og.get("content"):
+                return og["content"]
+            for img in soup.find_all("img"):
+                src = img.get("src", "")
+                if any(ext in src.lower() for ext in [".png", ".jpg", ".jpeg", ".webp"]) and "icon" not in src.lower() and "logo" not in src.lower():
+                    if src.startswith("/"):
+                        return urljoin(link, src)
+                    if src.startswith("http"):
+                        return src
+        except Exception:
+            pass
+    return None
+
+def matches_keywords(entry, keywords):
+    if not keywords:
+        return True
+    blob = (entry.get("title", "") + " " + entry.get("summary", "")).lower()
+    return any(kw in blob for kw in keywords)
+
 class PlanetaryBot(discord.Client):
     def __init__(self):
         super().__init__(intents=discord.Intents.default())
@@ -91,7 +228,7 @@ def get_world_info(cfg):
 
     total_days = int(elapsed_hours // hours_per_day)
     year = (total_days // days_per_year) + 1
-    day_of_year = (total_days % days_per_year) + 1  # 1 to 420
+    day_of_year = (total_days % days_per_year) + 1
 
     month_idx = min(11, (day_of_year - 1) // 35)
     date_of_month = ((day_of_year - 1) % 35) + 1
@@ -173,7 +310,7 @@ async def setup_clock(
         )
     except discord.Forbidden:
         await interaction.followup.send(
-            f"⚠️ Clock saved, lekin mujhe {channel.mention} ka naam badalne ki **Manage Channels** permission nahi hai!"
+            f"⚠️ Clock saved, but I lack **Manage Channels** permission to rename {channel.mention}!"
         )
 
 @client.tree.command(name="world_date", description="Check the full current Planetary date, month, season, and time")
@@ -220,6 +357,124 @@ async def stop_clock(interaction: discord.Interaction):
     else:
         await interaction.followup.send("ℹ️ No active clock found in this server.")
 
+FEED_CHOICES = [
+    app_commands.Choice(name="🎟️ Toram General News & Events", value="toram_news"),
+    app_commands.Choice(name="⚔️ Toram Weapons & Armors", value="toram_equip"),
+    app_commands.Choice(name="💎 Toram Crystas & Bosses", value="toram_crysta"),
+    app_commands.Choice(name="👘 Toram Avatars & Orb Shop", value="toram_avatar"),
+    app_commands.Choice(name="🎬 Movies News", value="movies"),
+    app_commands.Choice(name="📺 Web Series & TV", value="series"),
+    app_commands.Choice(name="✨ Anime & Manga", value="anime"),
+    app_commands.Choice(name="📚 Books & Novels", value="books"),
+    app_commands.Choice(name="🎵 Songs & Music", value="music"),
+]
+
+def build_news_embed(src, entry, img_url, info):
+    embed = discord.Embed(
+        title=entry.get("title", "New Update")[:256],
+        url=entry.get("link", ""),
+        description=clean_html(entry.get("summary", "")),
+        color=src["color"],
+    )
+    embed.set_author(name=src["name"])
+    if img_url:
+        embed.set_image(url=img_url)
+    embed.set_footer(
+        text=f"Planetary News Network • Y{info['year']} {info['month_name']} {info['date']} | {info['hour']:02d}:{info['minute']:02d} {info['phase']}"
+    )
+    return embed
+
+@client.tree.command(name="set_feed", description="Set up automatic English news & image updates in a channel")
+@app_commands.describe(
+    category="Choose which category feed to post automatically",
+    channel="Channel where news & image cards will be posted"
+)
+@app_commands.choices(category=FEED_CHOICES)
+@app_commands.checks.has_permissions(manage_channels=True)
+async def set_feed(
+    interaction: discord.Interaction,
+    category: app_commands.Choice[str],
+    channel: discord.TextChannel
+):
+    await interaction.response.defer(ephemeral=True)
+    feeds = load_feeds()
+    cat_key = category.value
+    feeds["channels"].setdefault(cat_key, [])
+    if channel.id not in feeds["channels"][cat_key]:
+        feeds["channels"][cat_key].append(channel.id)
+    save_feeds(feeds)
+
+    src = RSS_SOURCES[cat_key]
+    parsed = await asyncio.to_thread(feedparser.parse, src["url"])
+    sample_entry = None
+    for e in parsed.entries[:15]:
+        if matches_keywords(e, src["keywords"]):
+            sample_entry = e
+            break
+    if not sample_entry and parsed.entries:
+        sample_entry = parsed.entries[0]
+
+    if sample_entry:
+        entry_id = sample_entry.get("id") or sample_entry.get("link") or sample_entry.get("title")
+        feeds["posted"].setdefault(cat_key, [])
+        if entry_id not in feeds["posted"][cat_key]:
+            feeds["posted"][cat_key].append(entry_id)
+            save_feeds(feeds)
+
+        img_url = await asyncio.to_thread(extract_image_from_entry, sample_entry)
+        info = get_world_info(DEFAULT_CFG)
+        embed = build_news_embed(src, sample_entry, img_url, info)
+        try:
+            await channel.send(embed=embed)
+        except discord.Forbidden:
+            await interaction.followup.send(f"⚠️ Feed saved, but I lack permission to send messages in {channel.mention}!")
+            return
+
+    interval_mins = feeds.get("interval_minutes", 30)
+    await interaction.followup.send(
+        f"✅ **{src['name']}** auto-feed is now active in {channel.mention}!\n"
+        f"New updates with official images will post automatically every **{interval_mins} minutes**."
+    )
+
+@client.tree.command(name="feed_interval", description="Change how often the bot checks for new updates (in minutes)")
+@app_commands.describe(minutes="Check interval in minutes (5 to 1440, default is 30)")
+@app_commands.checks.has_permissions(manage_channels=True)
+async def feed_interval(
+    interaction: discord.Interaction,
+    minutes: app_commands.Range[int, 5, 1440]
+):
+    await interaction.response.defer(ephemeral=True)
+    feeds = load_feeds()
+    feeds["interval_minutes"] = minutes
+    save_feeds(feeds)
+    check_news_feeds.change_interval(minutes=minutes)
+    await interaction.followup.send(
+        f"⏱️ **Feed Check Interval Updated!**\n"
+        f"The bot will now check for new updates every **{minutes} minutes**."
+    )
+
+@client.tree.command(name="remove_feed", description="Stop an automatic news feed in a channel")
+@app_commands.describe(
+    category="Choose which feed to remove",
+    channel="Channel to remove the feed from"
+)
+@app_commands.choices(category=FEED_CHOICES)
+@app_commands.checks.has_permissions(manage_channels=True)
+async def remove_feed(
+    interaction: discord.Interaction,
+    category: app_commands.Choice[str],
+    channel: discord.TextChannel
+):
+    await interaction.response.defer(ephemeral=True)
+    feeds = load_feeds()
+    cat_key = category.value
+    if channel.id in feeds["channels"].get(cat_key, []):
+        feeds["channels"][cat_key].remove(channel.id)
+        save_feeds(feeds)
+        await interaction.followup.send(f"🛑 Stopped **{RSS_SOURCES[cat_key]['name']}** feed in {channel.mention}.")
+    else:
+        await interaction.followup.send("ℹ️ That feed wasn't active in this channel.")
+
 @tasks.loop(minutes=15)
 async def update_all_clocks():
     data = load_data()
@@ -238,15 +493,67 @@ async def update_all_clocks():
             except Exception as e:
                 print(f"Error updating {guild_id}: {e}")
 
+@tasks.loop(minutes=30)
+async def check_news_feeds():
+    feeds = load_feeds()
+    info = get_world_info(DEFAULT_CFG)
+    for cat_key, ch_ids in list(feeds.get("channels", {}).items()):
+        if not ch_ids or cat_key not in RSS_SOURCES:
+            continue
+        src = RSS_SOURCES[cat_key]
+        try:
+            parsed = await asyncio.to_thread(feedparser.parse, src["url"])
+            if not parsed.entries:
+                continue
+            posted_list = feeds["posted"].setdefault(cat_key, [])
+            new_entries = []
+            for entry in parsed.entries[:10]:
+                if not matches_keywords(entry, src["keywords"]):
+                    continue
+                entry_id = entry.get("id") or entry.get("link") or entry.get("title")
+                if entry_id and entry_id not in posted_list:
+                    new_entries.append((entry_id, entry))
+
+            for entry_id, entry in reversed(new_entries):
+                img_url = await asyncio.to_thread(extract_image_from_entry, entry)
+                embed = build_news_embed(src, entry, img_url, info)
+                for ch_id in ch_ids:
+                    ch = client.get_channel(ch_id)
+                    if ch is None:
+                        try:
+                            ch = await client.fetch_channel(ch_id)
+                        except Exception:
+                            continue
+                    if ch:
+                        try:
+                            await ch.send(embed=embed)
+                        except Exception as e:
+                            print(f"Feed send error ({cat_key} -> {ch_id}): {e}")
+                posted_list.append(entry_id)
+
+            feeds["posted"][cat_key] = posted_list[-80:]
+            save_feeds(feeds)
+        except Exception as e:
+            print(f"RSS fetch error ({cat_key}): {e}")
+
 @update_all_clocks.before_loop
 async def before_update_clocks():
+    await client.wait_until_ready()
+
+@check_news_feeds.before_loop
+async def before_check_feeds():
     await client.wait_until_ready()
 
 @client.event
 async def on_ready():
     print(f"Logged in as {client.user} | Serving {len(client.guilds)} servers")
+    feeds = load_feeds()
+    saved_interval = feeds.get("interval_minutes", 30)
+    check_news_feeds.change_interval(minutes=saved_interval)
     if not update_all_clocks.is_running():
         update_all_clocks.start()
+    if not check_news_feeds.is_running():
+        check_news_feeds.start()
 
 TOKEN = os.environ.get("TOKEN")
 client.run(TOKEN)
